@@ -60,6 +60,17 @@ pub fn refreshToken(gpa: std.mem.Allocator, stored_json: []const u8) ![]u8 {
     return gpa.dupe(u8, stringIn(o, "refreshToken") orelse return error.MalformedLogin);
 }
 
+/// True when Claude Code has ended the stored login: after its own refresh gets
+/// `invalid_grant`, it blanks `refreshToken` and `accessToken` in place, and the
+/// token endpoint answers an empty refresh token with a 400, not `invalid_grant`.
+pub fn isEnded(gpa: std.mem.Allocator, stored_json: []const u8) bool {
+    const parsed = std.json.parseFromSlice(std.json.Value, gpa, stored_json, .{}) catch return false;
+    defer parsed.deinit();
+    const o = oauthObject(parsed.value) orelse return false;
+    const rt = stringIn(o, "refreshToken") orelse return false;
+    return rt.len == 0;
+}
+
 /// The JSON body of a refresh_token grant. Caller owns the result.
 pub fn refreshBody(gpa: std.mem.Allocator, refresh_token: []const u8) ![]u8 {
     return std.json.Stringify.valueAlloc(gpa, .{
@@ -142,6 +153,7 @@ pub fn freshAccessTokenWith(gpa: std.mem.Allocator, io: std.Io, profile_name: []
     defer gpa.free(stored);
     const now = nowMs();
     if (!opts.force) if (try validAccessToken(gpa, stored, now)) |t| return .{ .token = t };
+    if (isEnded(gpa, stored)) return .needs_sign_in;
 
     const rt = try refreshToken(gpa, stored);
     defer gpa.free(rt);
@@ -352,6 +364,16 @@ test "applyRefresh rejects a malformed response without echoing it" {
 test "isInvalidGrant recognizes a dead refresh token" {
     try std.testing.expect(isInvalidGrant("{\"error\": \"invalid_grant\", \"error_description\": \"Refresh token not found or invalid\"}"));
     try std.testing.expect(!isInvalidGrant("{\"error\":\"server_error\"}"));
+}
+
+test "isEnded recognizes a login Claude Code blanked after invalid_grant" {
+    const gpa = std.testing.allocator;
+    try std.testing.expect(isEnded(gpa,
+        \\{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0,"loginEnded":"time_limit"}}
+    ));
+    try std.testing.expect(!isEnded(gpa, STORED));
+    try std.testing.expect(!isEnded(gpa, "{}"));
+    try std.testing.expect(!isEnded(gpa, "nope"));
 }
 
 test "refreshBody carries the grant and client id" {

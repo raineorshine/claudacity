@@ -94,6 +94,12 @@ fn saveAs(gpa: std.mem.Allocator, io: std.Io, name: []const u8, kind: SaveKind) 
     defer if (c_acct.len > 0) gpa.free(c_acct);
 
     if (c_token) |token| keep: {
+        // Claude Code blanks a login whose refresh it lost; saving that would
+        // replace a saved login that may still work with one that cannot.
+        if (oauth_login.isEnded(gpa, token)) {
+            display.print("⚠️  Claude Code's login for '{s}' has ended, so '{s}' keeps its saved login. If it needs signing in again: claudacity login {s}\n", .{ name, name, name });
+            break :keep;
+        }
         // The live login's own account, else the one `claude auth login` wrote.
         const live = oauth_login.liveAccountEmail(gpa, io) orelse (profileJsonEmailIn(gpa, h, name) catch null);
         defer if (live) |l| gpa.free(l);
